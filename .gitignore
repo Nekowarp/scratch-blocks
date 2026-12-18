@@ -1,0 +1,12 @@
+# Gradle
+.gradle/
+.kotlin/
+build/
+out/
+
+# IDE
+.idea/
+*.iml
+
+# Local logs / temp
+*.log
