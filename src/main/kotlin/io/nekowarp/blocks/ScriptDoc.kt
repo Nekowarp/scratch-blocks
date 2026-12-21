@@ -379,7 +379,13 @@ class BlockStore(val blocks: MutableMap<String, Any?>) {
      * Writes a menu choice carried as an inline primitive instead of a shadow block, e.g.
      * sb3's `[1, [11, "message1", "broadcast-id"]]` for broadcast inputs.
      */
-    fun setMenuLiteral(id: String, input: String, value: String, refId: String? = null) {
+    fun setMenuLiteral(
+        id: String,
+        input: String,
+        value: String,
+        refId: String? = null,
+        primitive: Double? = null,
+    ) {
         val inputs = inputs(id) ?: return
         val desc = inputs[input] as? List<*>
         val slot = desc?.getOrNull(1) as? MutableList<Any?>
@@ -393,7 +399,7 @@ class BlockStore(val blocks: MutableMap<String, Any?>) {
             return
         }
         val code = (slot?.getOrNull(0) as? Number)?.toDouble()
-            ?: if (refId != null) 11.0 else 10.0
+            ?: primitive ?: if (refId != null) 11.0 else 10.0
         val valueSlot = mutableListOf<Any?>(code, value)
         if (refId != null) valueSlot.add(refId)
         inputs[input] = mutableListOf<Any?>(1, valueSlot)

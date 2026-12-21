@@ -607,8 +607,9 @@ object Palette {
 
     /**
      * Materializes the palette including loaded extensions: their layouts may add sections
-     * and insert blocks after an existing block in an existing section. Inserted blocks keep
-     * their own category colour, while their position follows the target section.
+     * and insert blocks after an existing block in an existing section. A block declared
+     * with `insertAfter`/`appendTo` adopts the target section's category colour; blocks
+     * added through a [PaletteLayout.Insertion] opcode list keep their own colour.
      */
     fun materializePalette(blocks: (String) -> List<BlockSpec>): List<PaletteElement> =
         materializePalette(blocks, null)

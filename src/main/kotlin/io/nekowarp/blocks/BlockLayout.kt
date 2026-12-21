@@ -40,7 +40,14 @@ class LaidBlock(
     val added: Boolean = false,
 )
 
-class SlotRect(val name: String, val kind: SlotKind, val rect: Rect, val filled: Boolean) {
+class SlotRect(
+    val name: String,
+    val kind: SlotKind,
+    val rect: Rect,
+    val filled: Boolean,
+    /** True for a colour-picker shadow slot: click opens the colour picker, not a menu. */
+    val colour: Boolean = false,
+) {
     fun center(): Pair<Float, Float> = (rect.left + rect.right) / 2 to (rect.top + rect.bottom) / 2
 }
 
@@ -60,6 +67,15 @@ sealed interface ScriptFold {
 
 /** An editable inline literal under the pointer: the owning block and its slot. */
 class SlotHit(val blockId: String, val slot: SlotRect)
+
+/** A colour-picker swatch under the pointer: the owning block, its input, and its current hex. */
+class ColourHit(
+    val blockId: String,
+    val spec: BlockSpec,
+    val input: Part.Input,
+    val rect: Rect,
+    val value: String,
+)
 
 /** A clickable dropdown under the pointer: a field box or a menu input slot. */
 sealed interface DropdownHit {
@@ -446,7 +462,8 @@ class BlockLayout(val typeface: Typeface, val font: Font, val scale: Float) {
         val slots = g.slots.map {
             SlotRect(it.name, it.kind,
                 Rect(x + it.x, y + it.top, x + it.x + it.width, y + it.top + it.height),
-                filled = it.shape == null || it.reporter)
+                filled = it.shape == null || it.reporter,
+                colour = it.colour != null)
         }
         val mouths = g.mouths.map {
             MouthRect(it.name, Rect(x + it.x, y + it.top, x + g.width, y + it.top + it.height))
@@ -541,6 +558,23 @@ class BlockLayout(val typeface: Typeface, val font: Font, val scale: Float) {
                 if (slot.filled) continue
                 if (slot.kind != SlotKind.TEXT && slot.kind != SlotKind.NUMBER) continue
                 if (slot.rect.contains(Offset(x, y))) return SlotHit(block.id, slot)
+            }
+        }
+        return null
+    }
+
+    /** The colour swatch under a point in a workspace or palette layout, or null. */
+    fun colourSlotAt(x: Float, y: Float): ColourHit? = colourSlotAt(laid, x, y)
+
+    fun colourSlotAt(laid: List<LaidBlock>, x: Float, y: Float): ColourHit? {
+        for (block in laid.asReversed()) {
+            for ((index, slot) in block.slots.withIndex()) {
+                if (!slot.colour || !slot.rect.contains(Offset(x, y))) continue
+                val input = block.spec.parts.filterIsInstance<Part.Input>()
+                    .firstOrNull { it.name == slot.name } ?: continue
+                val list = block.geom.slots.getOrNull(index)
+                val value = list?.text ?: input.menu?.default ?: input.default
+                return ColourHit(block.id, block.spec, input, slot.rect, value)
             }
         }
         return null
@@ -703,7 +737,8 @@ class BlockLayout(val typeface: Typeface, val font: Font, val scale: Float) {
                 SlotRect(it.name, it.kind,
                     Rect(originX + it.x, originY + it.top,
                         originX + it.x + it.width, originY + it.top + it.height),
-                    filled = false)
+                    filled = false,
+                    colour = it.colour != null)
             }
             val visualHeight = g.hatHeight + g.height
             val checkbox = if (spec.checkboxInFlyout) {

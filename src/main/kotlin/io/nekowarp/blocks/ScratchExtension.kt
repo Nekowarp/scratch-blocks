@@ -106,7 +106,7 @@ internal class ExtensionMenu(val name: String) {
             ?: contextProvider?.items(context) ?: emptyList()
 }
 
-internal enum class ExtensionArgKind { NUMBER, STRING, BOOLEAN, MENU, ICON, COLOR }
+internal enum class ExtensionArgKind { NUMBER, STRING, BOOLEAN, MENU, ICON, COLOR, ANY }
 
 internal data class ExtensionArgDef(
     val name: String,
@@ -145,6 +145,15 @@ class ExtensionBlockBuilder internal constructor(
     @JvmOverloads
     fun argString(name: String, defaultValue: String = ""): ExtensionBlockBuilder {
         args.add(ExtensionArgDef(name, ExtensionArgKind.STRING, defaultValue))
+        return this
+    }
+
+    /**
+     * Upstream {@code type: null}: a shadowless square input that accepts any reporter.
+     * No literal text field is offered, matching Scratch's empty value slot.
+     */
+    fun argAny(name: String): ExtensionBlockBuilder {
+        args.add(ExtensionArgDef(name, ExtensionArgKind.ANY))
         return this
     }
 
@@ -217,13 +226,17 @@ class ExtensionBlockBuilder internal constructor(
         return this
     }
 
-    /** Moves this block after [opcode] in the built-in palette section [category]. */
+    /**
+     * Moves this block after [opcode] in the built-in palette section [category]. The block
+     * also paints with that section's colours, so it sits in the built-in group as one of
+     * its own; [BlockSpec.extensionId] still carries the extension badge and tooltip.
+     */
     fun insertAfter(category: String, opcode: String): ExtensionBlockBuilder {
         paletteEntry.placeAfter(category, opcode)
         return this
     }
 
-    /** Appends this block after [category]'s existing palette entries. */
+    /** Appends this block after [category]'s existing entries, adopting their colours too. */
     fun appendTo(category: String): ExtensionBlockBuilder {
         paletteEntry.placeAtEnd(category)
         return this
@@ -235,7 +248,9 @@ class ExtensionBlockBuilder internal constructor(
         val builtShape = if (shape == Shape.STACK && terminal) Shape.CAP else shape
         return BlockSpec(
             opcode = opcode,
-            category = extensionId,
+            // A block placed in a built-in section wears that section's colours; without a
+            // placement it keeps the extension's own category colour.
+            category = paletteEntry.targetCategory ?: extensionId,
             shape = builtShape,
             parts = parts,
             extensionId = extensionId,
@@ -284,6 +299,8 @@ class ExtensionBlockBuilder internal constructor(
                 Part.Input(arg.name, SlotKind.NUMBER, default = arg.default)
             ExtensionArgKind.STRING ->
                 Part.Input(arg.name, SlotKind.TEXT, default = arg.default)
+            ExtensionArgKind.ANY ->
+                Part.Input(arg.name, SlotKind.REPORT, default = arg.default)
             ExtensionArgKind.BOOLEAN ->
                 Part.Input(arg.name, SlotKind.BOOLEAN)
             ExtensionArgKind.ICON -> Part.Icon(arg.default)
@@ -562,6 +579,7 @@ abstract class ScratchExtension @JvmOverloads constructor(
     private var specsByOpcode: Map<String, BlockSpec> = emptyMap()
     private var typesByOpcode: Map<String, String> = emptyMap()
     private var edgeByOpcode: Map<String, Boolean> = emptyMap()
+    private var predicateByOpcode: Map<String, Boolean> = emptyMap()
     private var argsByOpcode: Map<String, Array<String>> = emptyMap()
     private var handlersByOpcode: Map<String, ExtensionHandler> = emptyMap()
 
@@ -658,6 +676,7 @@ abstract class ScratchExtension @JvmOverloads constructor(
         val byOpcode = LinkedHashMap<String, BlockSpec>()
         val types = LinkedHashMap<String, String>()
         val edges = LinkedHashMap<String, Boolean>()
+        val predicates = LinkedHashMap<String, Boolean>()
         val args = LinkedHashMap<String, Array<String>>()
         val handlers = LinkedHashMap<String, ExtensionHandler>()
         for (builder in builders) {
@@ -669,6 +688,8 @@ abstract class ScratchExtension @JvmOverloads constructor(
             byOpcode[spec.opcode] = spec
             types[spec.opcode] = builder.blockType()
             edges[spec.opcode] = builder.edgeActivated
+            predicates[spec.opcode] = builder.blockType() == "hat"
+                && !builder.edgeActivated && builder.handler != null
             args[spec.opcode] = builder.argumentNames().toTypedArray()
             handlers[spec.opcode] = builder.handler ?: ExtensionHandler { null }
         }
@@ -676,6 +697,7 @@ abstract class ScratchExtension @JvmOverloads constructor(
         specsByOpcode = byOpcode
         typesByOpcode = types
         edgeByOpcode = edges
+        predicateByOpcode = predicates
         argsByOpcode = args
         handlersByOpcode = handlers
         completed = true
@@ -721,6 +743,11 @@ abstract class ScratchExtension @JvmOverloads constructor(
         return typesByOpcode[fullOpcode] == "hat" && edgeByOpcode[fullOpcode] != false
     }
 
+    override fun isPredicateHat(fullOpcode: String): Boolean {
+        complete()
+        return predicateByOpcode[fullOpcode] == true
+    }
+
     override fun argumentNamesOf(fullOpcode: String): Array<String> {
         complete()
         return argsByOpcode[fullOpcode] ?: emptyArray()
@@ -764,6 +791,7 @@ object Extensions {
 
     @Volatile
     private var current = Snapshot(emptyMap(), 0)
+    private var revisionCounter = 0L
 
     /** Every discovered extension, enabled or not; the extension picker lists all of these. */
     private val catalog = LinkedHashMap<String, ScratchExtension>()
@@ -772,26 +800,54 @@ object Extensions {
     var version: Long by mutableStateOf(0)
         private set
 
-    /** Registers (or replaces) an extension after finalizing its block specs. */
+    private fun publish(next: Map<String, ScratchExtension>) {
+        revisionCounter++
+        current = Snapshot(next, revisionCounter)
+        version++
+    }
+
+    /**
+     * Registers (or replaces) an extension and turns it on. Hosts that want the editor's
+     * default "nothing enabled" state call [discover] instead and enable explicitly.
+     */
     @Synchronized
     fun register(extension: ScratchExtension) {
         extension.complete()
         catalog[extension.id] = extension
         val next = LinkedHashMap(current.byId)
         next[extension.id] = extension
-        current = Snapshot(next, current.revision + 1)
-        version = current.revision
+        publish(next)
+    }
+
+    /**
+     * Adds (or replaces) an extension in the picker catalog without turning it on. An
+     * already-enabled extension is replaced in place so the live snapshot sees the new jar.
+     */
+    @Synchronized
+    fun discover(extension: ScratchExtension) {
+        extension.complete()
+        catalog[extension.id] = extension
+        if (current.byId.containsKey(extension.id)) {
+            val next = LinkedHashMap(current.byId)
+            next[extension.id] = extension
+            publish(next)
+        } else {
+            version++
+        }
     }
 
     /** Removes an extension entirely: neither loaded nor offered by the picker. */
     @Synchronized
     fun unregister(id: String): ScratchExtension? {
-        catalog.remove(id)
-        val removed = current.byId[id] ?: return null
+        val wasDiscovered = catalog.remove(id) != null
+        val removed = current.byId[id]
+        if (removed == null) {
+            if (wasDiscovered) version++
+            return null
+        }
         val next = LinkedHashMap(current.byId)
         next.remove(id)
-        current = Snapshot(next, current.revision + 1)
-        version = current.revision
+        publish(next)
         return removed
     }
 
@@ -801,8 +857,7 @@ object Extensions {
         val removed = current.byId[id] ?: return null
         val next = LinkedHashMap(current.byId)
         next.remove(id)
-        current = Snapshot(next, current.revision + 1)
-        version = current.revision
+        publish(next)
         return removed
     }
 
@@ -813,8 +868,7 @@ object Extensions {
         extension.complete()
         val next = LinkedHashMap(current.byId)
         next[id] = extension
-        current = Snapshot(next, current.revision + 1)
-        version = current.revision
+        publish(next)
         return extension
     }
 
@@ -822,13 +876,30 @@ object Extensions {
     fun setEnabled(id: String, enabled: Boolean): ScratchExtension? =
         if (enabled) enable(id) else disable(id)
 
+    /**
+     * Enables every discovered extension named by a project's {@code extensions} field.
+     * Unknown ids stay unresolved; their blocks keep the tolerant unknown-extension path.
+     */
+    @Synchronized
+    fun enableDeclared(ids: Collection<String>) {
+        val next = LinkedHashMap(current.byId)
+        var changed = false
+        for (id in ids) {
+            if (id in next) continue
+            val extension = catalog[id] ?: continue
+            extension.complete()
+            next[id] = extension
+            changed = true
+        }
+        if (changed) publish(next)
+    }
+
     fun isEnabled(id: String): Boolean = id in current.byId
 
     @Synchronized
     fun clear() {
         catalog.clear()
-        current = Snapshot(emptyMap(), current.revision + 1)
-        version = current.revision
+        publish(emptyMap())
     }
 
     /** Loaded extensions: these contribute palette entries, colours and handlers. */

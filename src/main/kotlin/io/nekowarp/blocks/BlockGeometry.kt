@@ -39,6 +39,8 @@ object Blocks {
     const val INPUT_SHAPE_ROUND_WIDTH = 12 * GRID_UNIT     // 48
     const val INPUT_SHAPE_SQUARE_WIDTH = 10 * GRID_UNIT    // 40
     const val INPUT_SHAPE_HEIGHT = 8 * GRID_UNIT           // 32
+    /** A colour-picker input is a swatch, not a text field: same pill height, fixed width. */
+    const val COLOUR_PICKER_WIDTH = 14 * GRID_UNIT         // 56
     const val BOX_FIELD_PADDING = 2 * GRID_UNIT            // 8
     const val DROPDOWN_ARROW_PADDING = 2 * GRID_UNIT       // 8
     const val ARROW_SIZE = 12f
@@ -163,6 +165,8 @@ class SlotGeom(
     val textColor: Int,
     val arrow: Boolean,
     val reporter: Boolean = false,
+    /** Non-null for a colour-picker slot: the swatch fill; [text] still carries the hex value. */
+    val colour: Int? = null,
 )
 
 class MouthGeom(
@@ -217,6 +221,7 @@ private class Item(
     val icon: Part.Icon? = null,
     val inline: InlineSlot? = null,
     val switch: Part.EditorSwitch? = null,
+    val colour: Boolean = false,
 ) {
     var x = 0f
 }
@@ -611,7 +616,10 @@ class BlockGeometry(val font: Font, val scale: Float, val latinFont: Font = font
                 textWidth(inline.text) + arrow + 2 * Blocks.SEP_SPACE_X * u)
             return Item(ItemKind.SLOT, inline.text, w, shapeH, part, inline = inline)
         }
-        val w = when (part.kind) {
+        val colour = part.menu?.shadowOpcode == "colour_picker"
+        val w = if (colour) {
+            Blocks.COLOUR_PICKER_WIDTH * u
+        } else when (part.kind) {
             // Shadow blocks: a lone field reporter, MIN_BLOCK_X_SHADOW_OUTPUT wide at least.
             SlotKind.MENU -> max(Blocks.MIN_BLOCK_X_SHADOW_OUTPUT * u,
                 textWidth(text) + arrowW + 2 * Blocks.SEP_SPACE_X * u)
@@ -620,7 +628,7 @@ class BlockGeometry(val font: Font, val scale: Float, val latinFont: Font = font
             SlotKind.BOOLEAN -> Blocks.INPUT_SHAPE_HEXAGONAL_WIDTH * u
             else -> Blocks.INPUT_SHAPE_SQUARE_WIDTH * u
         }
-        return Item(ItemKind.SLOT, text, w, shapeH, part)
+        return Item(ItemKind.SLOT, text, w, shapeH, part, colour = colour)
     }
 
     private fun slotGeom(item: Item, midY: Float, spec: BlockSpec,
@@ -645,6 +653,13 @@ class BlockGeometry(val font: Font, val scale: Float, val latinFont: Font = font
         }
         val secondary = Palette.secondaryOf(spec.category)
         val tertiary = Palette.tertiaryOf(spec.category)
+        if (item.colour) {
+            val fill = ColourMath.parse(item.text) ?: 0xFFFF0000.toInt()
+            // scratch-blocks' colourPickerStroke: a white frame around the swatch.
+            return SlotGeom(part.name, part.kind, item.x, top, item.width, boxH,
+                pill(item.width, boxH), fill, 0xFFFFFFFF.toInt(),
+                item.text, textX, midY, Palette.TEXT, arrow = false, colour = fill)
+        }
         return when (part.kind) {
             SlotKind.MENU -> SlotGeom(part.name, part.kind, item.x, top, item.width, boxH,
                 pill(item.width, boxH), secondary, tertiary,

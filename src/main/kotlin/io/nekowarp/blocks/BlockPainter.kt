@@ -227,11 +227,13 @@ object BlockPainter {
                     canvas.save()
                     canvas.translate(slot.x, slot.top)
                     canvas.drawPath(p, Paint().apply { color = slot.fill })
-                    if (slot.stroke != slot.fill) canvas.drawPath(p, stroke(slot.stroke, scale))
+                    if (slot.colour != null || slot.stroke != slot.fill) {
+                        canvas.drawPath(p, stroke(slot.stroke, scale))
+                    }
                     canvas.restore()
                 }
             }
-            if (slot.text.isNotEmpty()) {
+            if (slot.text.isNotEmpty() && slot.colour == null) {
                 BlockText.draw(canvas, slot.text, slot.textX, baseline(slot.textCentreY, font),
                     font, latinFont, Paint().apply { color = slot.textColor })
             }

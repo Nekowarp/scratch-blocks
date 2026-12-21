@@ -17,7 +17,8 @@ sealed class PaletteEntry {
     /**
      * Optional placement into a built-in section, set by [ExtensionBlockBuilder.insertAfter]
      * and friends. An entry with [targetCategory] leaves its declaring section and is emitted
-     * after [afterOpcode] (or at the target section's end when null).
+     * after [afterOpcode] (or at the target section's end when null). A declared block placed
+     * this way also takes the target section's category colour.
      */
     var targetCategory: String? = null
     var afterOpcode: String? = null
