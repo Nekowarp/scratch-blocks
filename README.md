@@ -12,8 +12,11 @@ The block library: what a block *is* and how it is laid out and painted.
 - `BlockLayout.kt` — measuring + placing (`BlockLayout`, `LaidBlock`, `Snap`), hit testing and
   snap candidates.
 - `BlockPainter.kt` — Skia painting of laid-out blocks.
+- `ScratchExtension.kt` — dynamic extension DSL (`ScratchExtension`, `Extensions`),
+  extension menus and `PaletteLayout` insertions.
 
 The editing session (`EditorState`) and the views live in `../Nekowarp-gui-java`.
+Extension API details live in `../Nekowarp-vm-java/docs/DESIGN-extensions-java.md`.
 
 ## Build
 

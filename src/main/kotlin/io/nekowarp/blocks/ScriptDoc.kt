@@ -75,6 +75,20 @@ class ScriptDoc(val root: MutableMap<String, Any?>) {
         return out
     }
 
+    /** Scalar variables declared by [index] itself (stage globals excluded). */
+    fun localVariables(index: Int): List<Triple<String, String, String>> {
+        val out = mutableListOf<Triple<String, String, String>>()
+        val own = target(index)["variables"] as? Map<*, *> ?: return out
+        own.forEach { (id, desc) ->
+            val d = desc as? List<*> ?: return@forEach
+            out.add(Triple(d.getOrNull(0)?.toString() ?: "", id.toString(), targetName(index)))
+        }
+        return out
+    }
+
+    fun spriteNames(): List<String> =
+        (0 until targetCount()).filter { !isStage(it) }.map { targetName(it) }
+
     fun broadcasts(): List<Pair<String, String>> {
         val stage = target(stageIndex())
         val out = mutableListOf<Pair<String, String>>()
@@ -100,23 +114,106 @@ class ScriptDoc(val root: MutableMap<String, Any?>) {
 
     // ------------------------------------------------------------- auto-create
 
-    /** Declares a variable (the target's own when [local]) and returns (name, id). */
+    /**
+     * Declares a variable (the target's own when [local], the stage's global otherwise) and
+     * returns (actual unique name, id). Names are kept unique in the scope that can see them:
+     * a global name is taken project-wide, a local one avoids its target and the stage.
+     */
     fun addVariable(index: Int, name: String, local: Boolean): Pair<String, String> {
+        val global = !local
+        val unique = uniqueVariableName(index, global, name)
         val owner = if (local) index else stageIndex()
         val t = target(owner)
         val vars = (t["variables"] ?: mutableMapOf<String, Any?>().also { t["variables"] = it }).asMap()
-        val id = freshKey(vars, "v")
-        vars[id] = mutableListOf<Any?>(name, 0.0)
-        return name to id
+        val id = freshKey("v") { entityIdTaken(it) }
+        vars[id] = mutableListOf<Any?>(unique, 0.0)
+        return unique to id
     }
 
     fun addList(index: Int, name: String, local: Boolean): Pair<String, String> {
+        val global = !local
+        val unique = uniqueListName(index, global, name)
         val owner = if (local) index else stageIndex()
         val t = target(owner)
         val lists = (t["lists"] ?: mutableMapOf<String, Any?>().also { t["lists"] = it }).asMap()
-        val id = freshKey(lists, "l")
-        lists[id] = mutableListOf<Any?>(name, mutableListOf<Any?>())
-        return name to id
+        val id = freshKey("l") { entityIdTaken(it) }
+        lists[id] = mutableListOf<Any?>(unique, mutableListOf<Any?>())
+        return unique to id
+    }
+
+    /** Whether [name] is used by a scalar variable visible from [index]'s declaration scope. */
+    fun variableNameTaken(
+        index: Int,
+        global: Boolean,
+        name: String,
+        exceptId: String? = null,
+    ): Boolean = scopeIndices(index, global).any { targetIndex ->
+        nameInMap(target(targetIndex)["variables"] as? Map<*, *>, name, exceptId)
+    }
+
+    /** A free variable name in the scope of a declaration; existing names keep their suffix. */
+    fun uniqueVariableName(
+        index: Int,
+        global: Boolean,
+        base: String,
+        exceptId: String? = null,
+    ): String {
+        val clean = base.trim().ifEmpty { "变量" }
+        if (!variableNameTaken(index, global, clean, exceptId)) return clean
+        var n = 2
+        while (variableNameTaken(index, global, "${clean}_$n", exceptId)) n++
+        return "${clean}_$n"
+    }
+
+    /** Whether [name] is used by a list visible from [index]'s declaration scope. */
+    fun listNameTaken(
+        index: Int,
+        global: Boolean,
+        name: String,
+        exceptId: String? = null,
+    ): Boolean = scopeIndices(index, global).any { targetIndex ->
+        nameInMap(target(targetIndex)["lists"] as? Map<*, *>, name, exceptId)
+    }
+
+    fun uniqueListName(
+        index: Int,
+        global: Boolean,
+        base: String,
+        exceptId: String? = null,
+    ): String {
+        val clean = base.trim().ifEmpty { "列表" }
+        if (!listNameTaken(index, global, clean, exceptId)) return clean
+        var n = 2
+        while (listNameTaken(index, global, "${clean}_$n", exceptId)) n++
+        return "${clean}_$n"
+    }
+
+    private fun scopeIndices(index: Int, global: Boolean): List<Int> {
+        // Anything stored on the stage is visible from every target, even when it came from
+        // a "local" declaration placed on the stage itself.
+        if (global || isStage(index)) return (0 until targetCount()).toList()
+        return listOf(index, stageIndex()).distinct()
+    }
+
+    private fun nameInMap(map: Map<*, *>?, name: String, exceptId: String?): Boolean {
+        if (map == null) return false
+        for ((key, value) in map) {
+            if (exceptId != null && key.toString() == exceptId) continue
+            val descriptor = value as? List<*> ?: continue
+            if (descriptor.getOrNull(0)?.toString() == name) return true
+        }
+        return false
+    }
+
+    /** Entity ids are unique across the whole project: runtime variables share one map. */
+    private fun entityIdTaken(id: String): Boolean {
+        for (i in 0 until targetCount()) {
+            val t = target(i)
+            if ((t["variables"] as? Map<*, *>)?.containsKey(id) == true) return true
+            if ((t["lists"] as? Map<*, *>)?.containsKey(id) == true) return true
+            if ((t["broadcasts"] as? Map<*, *>)?.containsKey(id) == true) return true
+        }
+        return false
     }
 
     fun addBroadcast(name: String = "消息1"): Pair<String, String> {
@@ -124,11 +221,23 @@ class ScriptDoc(val root: MutableMap<String, Any?>) {
         val map = (stage["broadcasts"] ?: mutableMapOf<String, Any?>().also {
             stage["broadcasts"] = it
         }).asMap()
-        val id = freshKey(map, "b")
+        val id = freshKey("b") { entityIdTaken(it) }
         map[id] = name
         return name to id
     }
 
+    /** Records a loaded extension in project.json when its first block enters the workspace. */
+    fun ensureExtension(id: String) {
+        val raw = root["extensions"]
+        val list: MutableList<Any?> = if (raw is MutableList<*>) {
+            raw as MutableList<Any?>
+        } else {
+            mutableListOf<Any?>().also { root["extensions"] = it }
+        }
+        if (list.none { it?.toString() == id }) {
+            list.add(id)
+        }
+    }
     /** Appends a sprite that reuses [costume]; no new asset bytes are involved. */
     fun addSprite(costume: MutableMap<String, Any?>): Int {
         val targets = root["targets"].asList()
@@ -165,9 +274,9 @@ class ScriptDoc(val root: MutableMap<String, Any?>) {
         return true
     }
 
-    private fun freshKey(map: Map<*, *>, prefix: String): String {
+    private fun freshKey(prefix: String, taken: (String) -> Boolean): String {
         var n = 1
-        while (map.containsKey("$prefix-$n")) n++
+        while (taken("$prefix-$n")) n++
         return "$prefix-$n"
     }
 
@@ -266,11 +375,49 @@ class BlockStore(val blocks: MutableMap<String, Any?>) {
         inputs[input] = mutableListOf<Any?>(1, mutableListOf<Any?>(10.0, text))
     }
 
+    /**
+     * Writes a menu choice carried as an inline primitive instead of a shadow block, e.g.
+     * sb3's `[1, [11, "message1", "broadcast-id"]]` for broadcast inputs.
+     */
+    fun setMenuLiteral(id: String, input: String, value: String, refId: String? = null) {
+        val inputs = inputs(id) ?: return
+        val desc = inputs[input] as? List<*>
+        val slot = desc?.getOrNull(1) as? MutableList<Any?>
+        if (slot != null) {
+            if (slot.size > 1) slot[1] = value
+            if (refId != null) {
+                if (slot.size >= 3) slot[2] = refId else slot.add(refId)
+            } else if (slot.size > 2) {
+                slot.removeAt(2)
+            }
+            return
+        }
+        val code = (slot?.getOrNull(0) as? Number)?.toDouble()
+            ?: if (refId != null) 11.0 else 10.0
+        val valueSlot = mutableListOf<Any?>(code, value)
+        if (refId != null) valueSlot.add(refId)
+        inputs[input] = mutableListOf<Any?>(1, valueSlot)
+    }
+
     /** The block filling an input slot (a reporter or a menu shadow), or null. */
     fun inputBlock(id: String, input: String): String? {
         val desc = inputs(id)?.get(input) as? List<*> ?: return null
         val candidate = desc.getOrNull(1)
         return if (candidate is String) candidate else null
+    }
+
+    /**
+     * An inline primitive value input such as sb3's `[3, [12, "x", "x"], [10, ""]]` (a
+     * variable reference) or `[1, [13, "list", "list"]]` (a list reference).
+     */
+    class InlinePrimitive(val code: Int, val value: String)
+
+    fun inlinePrimitive(id: String, input: String): InlinePrimitive? {
+        val desc = inputs(id)?.get(input) as? List<*> ?: return null
+        val slot = desc.getOrNull(1) as? List<*> ?: return null
+        val code = (slot.getOrNull(0) as? Number)?.toInt() ?: return null
+        val value = slot.getOrNull(1)?.toString() ?: return null
+        return InlinePrimitive(code, value)
     }
 
     /** The block a menu field refers to, for the editor to read its value. */
@@ -457,6 +604,7 @@ object BlockFactory {
 
     fun create(store: BlockStore, spec: BlockSpec, doc: ScriptDoc, targetIndex: Int,
                x: Double, y: Double): String {
+        spec.extensionId?.let { doc.ensureExtension(it) }
         val id = store.newId("b")
         val block = mutableMapOf<String, Any?>(
             "opcode" to spec.opcode,
@@ -471,9 +619,19 @@ object BlockFactory {
         )
         store.blocks[id] = block
 
+        spec.mutation?.let { mutation ->
+            block["mutation"] = LinkedHashMap(mutation)
+        }
+        if (Procedures.isArgumentReporterOpcode(spec.opcode)) {
+            val name = spec.parts.filterIsInstance<Part.Label>().firstOrNull()?.text ?: ""
+            store.fields(id)?.put("VALUE", mutableListOf<Any?>(name, null))
+        }
         for (part in spec.parts) {
             when (part) {
                 is Part.Label -> Unit
+                is Part.TextField -> Unit
+                is Part.Icon -> Unit
+                is Part.EditorSwitch -> Unit
                 is Part.Field -> {
                     val fields = store.fields(id) ?: continue
                     fields[part.name] = when (part.kind) {
@@ -511,7 +669,7 @@ object BlockFactory {
                             mutableListOf<Any?>(1, mutableListOf<Any?>(10.0, part.default))
                         SlotKind.NUMBER -> inputs[part.name] =
                             mutableListOf<Any?>(1, mutableListOf<Any?>(4.0, part.default))
-                        SlotKind.BOOLEAN, SlotKind.REPORT, SlotKind.SUBSTACK -> Unit
+                        SlotKind.BOOLEAN, SlotKind.REPORT, SlotKind.SUBSTACK, SlotKind.BLOCK -> Unit
                         SlotKind.MENU -> {
                             val menu = part.menu ?: continue
                             val shadowId = store.newId("m")
@@ -533,19 +691,148 @@ object BlockFactory {
                 }
             }
         }
+        spec.declaration?.let { declaration ->
+            applyDeclaration(store, id, spec, declaration, doc, targetIndex)
+        }
+        if (spec.opcode == "procedures_call" && spec.returnKind != ReturnKind.NONE) {
+            Procedures.attachReturnReporter(store, id, spec.returnKind)
+        }
         return id
+    }
+
+    /**
+     * A Returner declaration block in the editor: creates its variable/list/thread entity,
+     * binds the visible field, and inserts the matching reporter into the OUTLET slot.
+     */
+    private fun applyDeclaration(
+        store: BlockStore,
+        blockId: String,
+        spec: BlockSpec,
+        declaration: DeclarationDef,
+        doc: ScriptDoc,
+        targetIndex: Int,
+    ) {
+        when (declaration.kind) {
+            DeclarationKind.VARIABLE_LOCAL,
+            DeclarationKind.VARIABLE_GLOBAL,
+            DeclarationKind.VARIABLE_INFER -> {
+                val global = declaration.kind == DeclarationKind.VARIABLE_GLOBAL
+                val base = store.literal(blockId, "VARIABLE")?.trim().orEmpty().ifEmpty { "变量" }
+                val (addedName, addedId) = doc.addVariable(targetIndex, base, local = !global)
+                // The visible name is an ordinary text parameter; the id lives in the
+                // declaration field the compiler scans.
+                store.setLiteral(blockId, "VARIABLE", addedName)
+                store.fields(blockId)?.put("VARIABLE", mutableListOf<Any?>(addedName, addedId))
+                attachReporter(store, blockId, "data_variable", "VARIABLE", addedName, addedId)
+            }
+            DeclarationKind.LIST_LOCAL,
+            DeclarationKind.LIST_GLOBAL -> {
+                val global = declaration.kind == DeclarationKind.LIST_GLOBAL
+                val base = store.literal(blockId, "LIST")?.trim().orEmpty().ifEmpty { "列表" }
+                val (addedName, addedId) = doc.addList(targetIndex, base, local = !global)
+                store.setLiteral(blockId, "LIST", addedName)
+                store.fields(blockId)?.put("LIST", mutableListOf<Any?>(addedName, addedId))
+                attachReporter(store, blockId, "data_listcontents", "LIST", addedName, addedId)
+            }
+            DeclarationKind.THREAD_VARIABLE -> {
+                val base = store.literal(blockId, "NAME")?.trim().orEmpty().ifEmpty { "线程变量" }
+                val name = uniqueThreadName(doc, store, targetIndex, skip = blockId, base = base)
+                store.setLiteral(blockId, "NAME", name)
+                attachReporter(store, blockId, "data_variable", "VARIABLE", name, "thread:$name")
+            }
+        }
+    }
+
+    private fun uniqueThreadName(
+        doc: ScriptDoc,
+        store: BlockStore,
+        targetIndex: Int,
+        skip: String,
+        base: String,
+    ): String {
+        val taken = threadNames(store, skip)
+        var name = base
+        var n = 2
+        while (taken.contains(name) || doc.variableNameTaken(targetIndex, global = false, name)) {
+            name = "${base}_$n".also { n++ }
+        }
+        return name
+    }
+
+    private fun threadNames(store: BlockStore, skip: String): Set<String> {
+        val out = HashSet<String>()
+        for ((id, raw) in store.blocks) {
+            if (id == skip) continue
+            val block = raw as? Map<*, *> ?: continue
+            if (block["opcode"] != "data_declarethread") continue
+            store.literal(id, "NAME")?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        }
+        return out
+    }
+
+    private fun attachReporter(
+        store: BlockStore,
+        ownerId: String,
+        opcode: String,
+        field: String,
+        name: String,
+        id: String,
+    ) {
+        val reporterId = store.newId("b")
+        store.blocks[reporterId] = mutableMapOf<String, Any?>(
+            "opcode" to opcode,
+            "next" to null,
+            "parent" to null,
+            "inputs" to mutableMapOf<String, Any?>(),
+            "fields" to mutableMapOf<String, Any?>(field to mutableListOf<Any?>(name, id)),
+            "shadow" to false,
+            "topLevel" to false,
+        )
+        store.attachToInput(ownerId, "OUTLET", SlotKind.REPORT, reporterId)
     }
 
     /** The menu shadow's field value and id: from the project when the menu names an entity. */
     private fun menuValue(doc: ScriptDoc, targetIndex: Int, menu: MenuDef): Pair<String, String?> {
         return when (menu.from) {
             MenuSource.LITERAL -> menu.default to null
-            MenuSource.COSTUME -> (doc.costumes(targetIndex).firstOrNull() ?: "") to null
-            MenuSource.SOUND -> (doc.sounds(targetIndex).firstOrNull() ?: "") to null
-            MenuSource.BACKDROP -> (doc.costumes(doc.stageIndex()).firstOrNull() ?: "") to null
+            MenuSource.COSTUME -> menu.default.ifEmpty {
+                doc.costumes(targetIndex).firstOrNull() ?: ""
+            } to null
+            MenuSource.SOUND -> menu.default.ifEmpty {
+                doc.sounds(targetIndex).firstOrNull() ?: ""
+            } to null
+            MenuSource.BACKDROP -> menu.default.ifEmpty {
+                doc.costumes(doc.stageIndex()).firstOrNull() ?: ""
+            } to null
             MenuSource.BROADCAST -> {
-                val first = doc.broadcasts().firstOrNull() ?: doc.addBroadcast()
-                first.first to first.second
+                val broadcasts = doc.broadcasts()
+                val wanted = menu.default
+                val picked = (if (wanted.isNotEmpty()) {
+                    broadcasts.firstOrNull { it.first == wanted }
+                } else null) ?: broadcasts.firstOrNull() ?: doc.addBroadcast()
+                picked.first to picked.second
+            }
+            MenuSource.VARIABLE -> {
+                menu.refId?.takeIf { it.startsWith("thread:") }?.let { ref ->
+                    val name = ref.removePrefix("thread:")
+                    if (name.isNotEmpty()) return name to ref
+                }
+                val vars = doc.variables(targetIndex)
+                val wanted = menu.default
+                val picked = menu.refId?.let { id -> vars.firstOrNull { it.second == id } }
+                    ?: vars.firstOrNull { wanted.isNotEmpty() && it.first == wanted }
+                    ?: vars.firstOrNull()
+                if (picked != null) picked.first to picked.second
+                else doc.addVariable(targetIndex, "我的变量", local = true)
+            }
+            MenuSource.LIST -> {
+                val lists = doc.lists(targetIndex)
+                val wanted = menu.default
+                val picked = menu.refId?.let { id -> lists.firstOrNull { it.second == id } }
+                    ?: lists.firstOrNull { wanted.isNotEmpty() && it.first == wanted }
+                    ?: lists.firstOrNull()
+                if (picked != null) picked.first to picked.second
+                else doc.addList(targetIndex, "我的列表", local = true)
             }
         }
     }
